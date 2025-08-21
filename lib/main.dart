@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -38,7 +39,10 @@ class _BmsHomeState extends State<BmsHome> {
   double current = 0;
   double capacity = 0;
   double soc = 0;
+  double remainingCapacity = 0;
   List<int> lastFrame = [];
+
+  Timer? _pollTimer;
 
   @override
   void initState() {
@@ -51,13 +55,23 @@ class _BmsHomeState extends State<BmsHome> {
     });
   }
 
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _device?.disconnect();
+    super.dispose();
+  }
+
   Future<void> _requestPermissions() async {
-    await [Permission.location, Permission.bluetoothScan, Permission.bluetoothConnect].request();
+    await [
+      Permission.location,
+      Permission.bluetoothScan,
+      Permission.bluetoothConnect,
+    ].request();
   }
 
   Future<void> _scanForDevices() async {
     if (!_isScanning) {
-      // Start scanning
       FlutterBluePlus.startScan(timeout: const Duration(seconds: 5));
       FlutterBluePlus.scanResults.listen((results) {
         setState(() {
@@ -72,7 +86,6 @@ class _BmsHomeState extends State<BmsHome> {
     _device = device;
     await _device!.connect();
 
-    // Discover services
     List<BluetoothService> services = await _device!.discoverServices();
     for (var service in services) {
       if (service.uuid.toString().toLowerCase().contains("fff0")) {
@@ -88,7 +101,20 @@ class _BmsHomeState extends State<BmsHome> {
         }
       }
     }
-    setState(() {}); // Update UI to show connected status
+
+    // Start polling once connected
+    _startPolling();
+
+    setState(() {});
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
+      await _sendRead90();
+      await Future.delayed(const Duration(milliseconds: 200));
+      await _sendRead94();
+    });
   }
 
   void _onData(List<int> data) {
@@ -96,21 +122,29 @@ class _BmsHomeState extends State<BmsHome> {
       lastFrame = data;
     });
 
-    // Parse only if it is 0x90 frame
-    if (data.length >= 13 && data[2] == 0x90) {
+    if (data.length >= 13) {
       ByteData bd = ByteData.sublistView(Uint8List.fromList(data));
 
-      int vRaw = bd.getUint16(4, Endian.big);
-      int cRaw = bd.getInt16(6, Endian.big);
-      int capRaw = bd.getUint16(8, Endian.big);
-      int socRaw = bd.getUint16(10, Endian.big);
+      if (data[2] == 0x90) {
+        int vRaw = bd.getUint16(4, Endian.big);
+        int cRaw = bd.getUint16(8, Endian.big);
+        int capRaw = bd.getUint16(6, Endian.big);
+        int socRaw = bd.getUint16(10, Endian.big);
 
-      setState(() {
-        voltage = vRaw / 10.0;
-        current = cRaw / 10.0;
-        capacity = capRaw / 1000.0;
-        soc = socRaw / 10.0;
-      });
+        setState(() {
+          voltage = vRaw / 10.0;
+          current = (cRaw - 30000) / 10.0;
+          capacity = capRaw / 1000.0;
+          soc = socRaw / 10.0;
+        });
+      }
+
+      if (data[2] == 0x94) {
+        int remCapRaw = bd.getUint16(4, Endian.big);
+        setState(() {
+          remainingCapacity = remCapRaw / 1000.0;
+        });
+      }
     }
   }
 
@@ -130,6 +164,27 @@ class _BmsHomeState extends State<BmsHome> {
         0x00,
         0x00,
         0x7D,
+      ];
+      await _txChar!.write(cmd, withoutResponse: false);
+    }
+  }
+
+  Future<void> _sendRead94() async {
+    if (_txChar != null) {
+      List<int> cmd = [
+        0xA5,
+        0x40,
+        0x94,
+        0x08,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x81,
       ];
       await _txChar!.write(cmd, withoutResponse: false);
     }
@@ -158,9 +213,11 @@ class _BmsHomeState extends State<BmsHome> {
                 itemBuilder: (context, index) {
                   final result = _scanResults[index];
                   return ListTile(
-                    title: Text(result.device.name.isNotEmpty
-                        ? result.device.name
-                        : 'Unknown Device'),
+                    title: Text(
+                      result.device.name.isNotEmpty
+                          ? result.device.name
+                          : 'Unknown Device',
+                    ),
                     subtitle: Text(result.device.remoteId.toString()),
                     trailing: ElevatedButton(
                       onPressed: () => _connectToDevice(result.device),
@@ -170,15 +227,14 @@ class _BmsHomeState extends State<BmsHome> {
                 },
               ),
             ),
-            ElevatedButton(
-              onPressed: _device != null ? _sendRead90 : null,
-              child: const Text("Request 0x90 Frame"),
-            ),
             const SizedBox(height: 20),
             Text("Voltage: ${voltage.toStringAsFixed(2)} V"),
             Text("Current: ${current.toStringAsFixed(2)} A"),
             Text("Capacity: ${capacity.toStringAsFixed(2)} Ah"),
             Text("SOC: ${soc.toStringAsFixed(1)} %"),
+            Text(
+              "Remaining Capacity: ${remainingCapacity.toStringAsFixed(2)} Ah",
+            ),
             const SizedBox(height: 20),
             Text(
               "Last Frame: ${lastFrame.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}",

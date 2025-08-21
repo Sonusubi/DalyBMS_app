@@ -230,11 +230,7 @@ class _BmsHomeState extends State<BmsHome> {
             const SizedBox(height: 20),
             Text("Voltage: ${voltage.toStringAsFixed(2)} V"),
             Text("Current: ${current.toStringAsFixed(2)} A"),
-            Text("Capacity: ${capacity.toStringAsFixed(2)} Ah"),
             Text("SOC: ${soc.toStringAsFixed(1)} %"),
-            Text(
-              "Remaining Capacity: ${remainingCapacity.toStringAsFixed(2)} Ah",
-            ),
             const SizedBox(height: 20),
             Text(
               "Last Frame: ${lastFrame.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}",

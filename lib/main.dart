@@ -866,13 +866,6 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
                                   icon: Icons.thermostat,
                                   color: _getTemperatureColor(temperature),
                                 ),
-                                _buildMetricCard(
-                                  title: "Remaining Capacity",
-                                  value: remainingCapacity.toStringAsFixed(3),
-                                  unit: "Ah",
-                                  icon: Icons.battery_3_bar,
-                                  color: const Color(0xFFAB47BC),
-                                ),
                               ],
                             ),
                           ),

@@ -52,6 +52,10 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
   double temperature = 0;
   List<int> lastFrame = [];
 
+  // FET Control states
+  bool dischargeFetState = false;
+  bool chargeFetState = false;
+
   Timer? _pollTimer;
   late AnimationController _pulseController;
   late AnimationController _dataController;
@@ -116,7 +120,7 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
           if (c.uuid.toString().toLowerCase().contains("fff1")) {
             _rxChar = c;
             await _rxChar!.setNotifyValue(true);
-            _rxChar!.value.listen(_onData);
+            _rxChar!.lastValueStream.listen(_onData);
           }
           if (c.uuid.toString().toLowerCase().contains("fff2")) {
             _txChar = c;
@@ -132,10 +136,90 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
     _dataController.forward();
   }
 
+  Future<void> _setChargeFET(bool enable) async {
+    if (_txChar != null) {
+      List<int> cmd = [
+        0xA5,
+        0x40,
+        0xDA,
+        0x08,
+        enable ? 0x01 : 0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+      ];
+
+      int checksum = 0;
+      for (int i = 0; i < 12; i++) {
+        checksum += cmd[i];
+      }
+      cmd[12] = checksum & 0xFF;
+
+      print('Sending Charge FET command: ${enable ? "ON" : "OFF"}');
+      print(
+        'Command: ${cmd.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}',
+      );
+
+      await _txChar!.write(cmd, withoutResponse: false);
+
+      // Wait longer for BMS to process and send back response
+      await Future.delayed(const Duration(milliseconds: 1000));
+
+      // Force refresh the FET status
+      await _sendRead93();
+    }
+  }
+
+  Future<void> _setDischargeFET(bool enable) async {
+    if (_txChar != null) {
+      List<int> cmd = [
+        0xA5,
+        0x40,
+        0xD9,
+        0x08,
+        enable ? 0x01 : 0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+      ];
+
+      int checksum = 0;
+      for (int i = 0; i < 12; i++) {
+        checksum += cmd[i];
+      }
+      cmd[12] = checksum & 0xFF;
+
+      print('Sending Discharge FET command: ${enable ? "ON" : "OFF"}');
+      print(
+        'Command: ${cmd.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}',
+      );
+
+      await _txChar!.write(cmd, withoutResponse: false);
+
+      // Wait longer for BMS to process and send back response
+      await Future.delayed(const Duration(milliseconds: 1000));
+
+      // Force refresh the FET status
+      await _sendRead93();
+    }
+  }
+
   void _startPolling() {
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
       await _sendRead90();
+      await Future.delayed(const Duration(milliseconds: 200));
+      await _sendRead93(); // Get FET states
       await Future.delayed(const Duration(milliseconds: 200));
       await _sendRead94();
       await Future.delayed(const Duration(milliseconds: 200));
@@ -147,6 +231,10 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
     setState(() {
       lastFrame = data;
     });
+
+    print(
+      'Received data: ${data.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}',
+    );
 
     if (data.length >= 13) {
       ByteData bd = ByteData.sublistView(Uint8List.fromList(data));
@@ -162,6 +250,26 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
           current = (cRaw - 30000) / 10.0;
           capacity = capRaw / 1000.0;
           soc = socRaw / 10.0;
+        });
+      }
+
+      if (data[2] == 0x93) {
+        // Parse 0x93 response for FET states
+        print('FET Status - Charge: ${data[5]}, Discharge: ${data[6]}');
+        setState(() {
+          chargeFetState = data[5] == 1;
+          dischargeFetState = data[6] == 1;
+        });
+      }
+
+      // Handle FET control responses
+      if (data[2] == 0xDA || data[2] == 0xD9) {
+        print(
+          'FET Control Response: ${data.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}',
+        );
+        // Force refresh FET status after control command
+        Future.delayed(const Duration(milliseconds: 200), () async {
+          await _sendRead93();
         });
       }
 
@@ -197,6 +305,28 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
         0x00,
         0x00,
         0x7D,
+      ];
+      await _txChar!.write(cmd, withoutResponse: false);
+    }
+  }
+
+  Future<void> _sendRead93() async {
+    // Get discharge/charge MOS status
+    if (_txChar != null) {
+      List<int> cmd = [
+        0xA5,
+        0x40,
+        0x93,
+        0x08,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x80, // Checksum for 0x93 command
       ];
       await _txChar!.write(cmd, withoutResponse: false);
     }
@@ -242,6 +372,96 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
       ];
       await _txChar!.write(cmd, withoutResponse: false);
     }
+  }
+
+  Widget _buildControlCard({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color color,
+    required bool isEnabled,
+    required VoidCallback onToggle,
+  }) {
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [color.withOpacity(0.1), color.withOpacity(0.05)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withOpacity(0.3)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: color.withOpacity(0.2),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: color, size: 24),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(fontSize: 12, color: Colors.white60),
+                  ),
+                ],
+              ),
+            ),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              width: 60,
+              height: 32,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(16),
+                color: isEnabled ? color : Colors.grey.withOpacity(0.3),
+              ),
+              child: Stack(
+                children: [
+                  AnimatedPositioned(
+                    duration: const Duration(milliseconds: 300),
+                    curve: Curves.easeInOut,
+                    left: isEnabled ? 28 : 2,
+                    top: 2,
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.white,
+                      ),
+                      child: Icon(
+                        isEnabled ? Icons.check : Icons.close,
+                        size: 16,
+                        color: isEnabled ? color : Colors.grey,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildMetricCard({
@@ -523,6 +743,98 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
                           child: SingleChildScrollView(
                             child: Column(
                               children: [
+                                // FET Control Section
+                                Container(
+                                  width: double.infinity,
+                                  margin: const EdgeInsets.only(bottom: 24),
+                                  padding: const EdgeInsets.all(20),
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [
+                                        const Color(
+                                          0xFF1E88E5,
+                                        ).withOpacity(0.1),
+                                        const Color(
+                                          0xFF1E88E5,
+                                        ).withOpacity(0.05),
+                                      ],
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                    ),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: const Color(
+                                        0xFF1E88E5,
+                                      ).withOpacity(0.3),
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.all(8),
+                                            decoration: BoxDecoration(
+                                              color: const Color(
+                                                0xFF1E88E5,
+                                              ).withOpacity(0.2),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            child: const Icon(
+                                              Icons.settings_power,
+                                              color: Color(0xFF1E88E5),
+                                              size: 20,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          const Text(
+                                            'FET Controls',
+                                            style: TextStyle(
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.bold,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 16),
+                                      GestureDetector(
+                                        onTap: () =>
+                                            _setChargeFET(!chargeFetState),
+                                        child: _buildControlCard(
+                                          title: 'Charge FET',
+                                          subtitle: chargeFetState
+                                              ? 'Charging Enabled'
+                                              : 'Charging Disabled',
+                                          icon: Icons.battery_charging_full,
+                                          color: const Color(0xFF66BB6A),
+                                          isEnabled: chargeFetState,
+                                          onToggle: () {},
+                                        ),
+                                      ),
+                                      GestureDetector(
+                                        onTap: () => _setDischargeFET(
+                                          !dischargeFetState,
+                                        ),
+                                        child: _buildControlCard(
+                                          title: 'Discharge FET',
+                                          subtitle: dischargeFetState
+                                              ? 'Discharge Enabled'
+                                              : 'Discharge Disabled',
+                                          icon: Icons.power,
+                                          color: const Color(0xFFEF5350),
+                                          isEnabled: dischargeFetState,
+                                          onToggle: () {},
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+
+                                // Metrics Section
                                 _buildMetricCard(
                                   title: "State of Charge",
                                   value: soc.toStringAsFixed(1),
@@ -554,7 +866,13 @@ class _BmsHomeState extends State<BmsHome> with TickerProviderStateMixin {
                                   icon: Icons.thermostat,
                                   color: _getTemperatureColor(temperature),
                                 ),
-                                
+                                _buildMetricCard(
+                                  title: "Remaining Capacity",
+                                  value: remainingCapacity.toStringAsFixed(3),
+                                  unit: "Ah",
+                                  icon: Icons.battery_3_bar,
+                                  color: const Color(0xFFAB47BC),
+                                ),
                               ],
                             ),
                           ),

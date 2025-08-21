@@ -40,6 +40,7 @@ class _BmsHomeState extends State<BmsHome> {
   double capacity = 0;
   double soc = 0;
   double remainingCapacity = 0;
+  double temperature = 0; // New variable for temperature
   List<int> lastFrame = [];
 
   Timer? _pollTimer;
@@ -114,6 +115,8 @@ class _BmsHomeState extends State<BmsHome> {
       await _sendRead90();
       await Future.delayed(const Duration(milliseconds: 200));
       await _sendRead94();
+      await Future.delayed(const Duration(milliseconds: 200)); // Add delay for 0x96
+      await _sendRead96(); // Request 0x96 frame
     });
   }
 
@@ -143,6 +146,15 @@ class _BmsHomeState extends State<BmsHome> {
         int remCapRaw = bd.getUint16(4, Endian.big);
         setState(() {
           remainingCapacity = remCapRaw / 1000.0;
+        });
+      }
+
+      if (data[2] == 0x96) { // Parse 0x96 response
+        // Assuming the first temperature sensor reading is at data[5]
+        // and temperature = byte_value - 40
+        int tempRaw = data[5];
+        setState(() {
+          temperature = (tempRaw - 40).toDouble();
         });
       }
     }
@@ -190,6 +202,27 @@ class _BmsHomeState extends State<BmsHome> {
     }
   }
 
+  Future<void> _sendRead96() async { // New function for 0x96 command
+    if (_txChar != null) {
+      List<int> cmd = [
+        0xA5,
+        0x40,
+        0x96,
+        0x08,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x83, // Checksum for 0x96 command
+      ];
+      await _txChar!.write(cmd, withoutResponse: false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -231,6 +264,7 @@ class _BmsHomeState extends State<BmsHome> {
             Text("Voltage: ${voltage.toStringAsFixed(2)} V"),
             Text("Current: ${current.toStringAsFixed(2)} A"),
             Text("SOC: ${soc.toStringAsFixed(1)} %"),
+            Text("Temperature: ${temperature.toStringAsFixed(1)} °C"), // Display temperature
             const SizedBox(height: 20),
             Text(
               "Last Frame: ${lastFrame.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}",
